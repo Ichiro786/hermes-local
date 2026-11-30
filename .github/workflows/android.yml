@@ -116,7 +116,7 @@ jobs:
           [ "$cert" = "$EXPECTED_CERT" ] || { echo "::error::signing certificate $cert is not $EXPECTED_CERT"; fail=1; }
           if [ -n "$COMPARE_RUN" ]; then
             mkdir -p prev
-            art=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$COMPARE_RUN/artifacts" --jq -r '.artifacts[] | select(.name | test("^hermes-local-.*-arm64-v8a$")) | .name' | head -n1)
+            art=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$COMPARE_RUN/artifacts" --jq '.artifacts[] | select(.name | test("^hermes-local-.*-arm64-v8a$")) | .name' | head -n1)
             [ -n "$art" ] || { echo "::error::no hermes-local APK artifact found in run $COMPARE_RUN"; exit 1; }
             gh run download "$COMPARE_RUN" --repo "$GITHUB_REPOSITORY" -n "$art" -D prev
             read -r ppkg pvc pcert <<<"$(info prev/*.apk)"
