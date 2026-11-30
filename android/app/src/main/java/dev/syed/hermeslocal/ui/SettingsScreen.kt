@@ -102,6 +102,8 @@ fun SettingsScreen(status: EngineStatus, settings: SettingsSnapshot, onBack: () 
         Group {
             NavRow(Icons.Rounded.Key, "Dashboard login", "User ${settings.username} · ${if (settings.passwordSet) "password set" else "no password"}", enabled = installed) { dialog = "password" }
             GroupDivider()
+            NavRow(Icons.Rounded.Hub, "Phone Senses", "Pair your phone helper securely", enabled = installed) { onNavigate(Screen.PhoneSenses) }
+            GroupDivider()
             NavRow(Icons.Rounded.ViewInAr, "Model providers", "Codex and Antigravity sign-in · voice keys", enabled = installed) { onNavigate(Screen.Providers) }
         }
 

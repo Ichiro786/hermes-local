@@ -33,11 +33,12 @@ import kotlinx.coroutines.launch
 import dev.syed.hermeslocal.ui.HermesTheme
 import dev.syed.hermeslocal.ui.LogsScreen
 import dev.syed.hermeslocal.ui.MainScreen
+import dev.syed.hermeslocal.ui.PhoneSensesScreen
 import dev.syed.hermeslocal.ui.ProvidersScreen
 import dev.syed.hermeslocal.ui.SettingsScreen
 import dev.syed.hermeslocal.ui.StorageScreen
 
-enum class Screen { Main, Settings, Providers, Logs, Storage }
+enum class Screen { Main, Settings, Providers, Logs, Storage, PhoneSenses }
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -99,7 +100,12 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
-                BackHandler(enabled = screen != Screen.Main) { screen = if (screen == Screen.Logs || screen == Screen.Storage) Screen.Settings else Screen.Main }
+                BackHandler(enabled = screen != Screen.Main) {
+                    screen = when (screen) {
+                        Screen.Logs, Screen.Storage, Screen.PhoneSenses -> Screen.Settings
+                        else -> Screen.Main
+                    }
+                }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
                     AnimatedContent(
                         targetState = screen,
@@ -117,6 +123,7 @@ class MainActivity : ComponentActivity() {
                             Screen.Providers -> ProvidersScreen(status, onBack = { screen = Screen.Main })
                             Screen.Logs -> LogsScreen(onBack = { screen = Screen.Settings })
                             Screen.Storage -> StorageScreen(status, onBack = { screen = Screen.Settings })
+                            Screen.PhoneSenses -> PhoneSensesScreen(onBack = { screen = Screen.Settings })
                         }
                     }
                 }
