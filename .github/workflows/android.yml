@@ -97,6 +97,7 @@ jobs:
           EXPECTED_CERT: ${{ inputs.expected_cert_sha256 }}
           MIN_VC: ${{ inputs.min_version_code }}
           COMPARE_RUN: ${{ inputs.compare_run }}
+          VERSION: ${{ inputs.version_name }}
         run: |
           set -euo pipefail
           bt=$ANDROID_HOME/build-tools/37.0.0
