@@ -31,23 +31,30 @@ data class PhoneSensesStatus(
         fun parse(output: String): PhoneSensesStatus {
             val json = output.lineSequence().lastOrNull { it.trim().startsWith("{") }
                 ?: return PhoneSensesStatus(connection = Connection.Error, detail = "The engine returned no status.")
-            return runCatching {
-                val obj = JSONObject(json)
-                val connection = when (obj.optString("connection")) {
-                    "verified" -> Connection.Verified
-                    "unreachable" -> Connection.Unreachable
-                    "not_paired" -> Connection.NotPaired
-                    "unauthorized" -> Connection.Unauthorized
-                    "checking" -> Connection.Checking
-                    else -> Connection.Error
-                }
-                PhoneSensesStatus(
-                    configured = obj.optBoolean("configured"),
-                    helperUrl = runCatching { safeHelperUrl(obj.optString("helper_url", DEFAULT_HELPER_URL)) }.getOrDefault(DEFAULT_HELPER_URL),
-                    connection = connection,
-                    detail = obj.optString("detail").take(240).ifBlank { null },
-                )
-            }.getOrElse { PhoneSensesStatus(connection = Connection.Error, detail = "Could not read the helper status.") }
+            val obj = try {
+                JSONObject(json)
+            } catch (_: Exception) {
+                return PhoneSensesStatus(connection = Connection.Error, detail = "Could not read the helper status.")
+            }
+            val connection = when (obj.optString("connection")) {
+                "verified" -> Connection.Verified
+                "unreachable" -> Connection.Unreachable
+                "not_paired" -> Connection.NotPaired
+                "unauthorized" -> Connection.Unauthorized
+                "checking" -> Connection.Checking
+                "error" -> Connection.Error
+                else -> Connection.Error
+            }
+            val helperUrl = try {
+                safeHelperUrl(obj.optString("helper_url", DEFAULT_HELPER_URL))
+            } catch (_: Exception) {
+                DEFAULT_HELPER_URL
+            }
+            val detail = obj.optString("detail").let { if (it == "null" || it.isBlank()) null else it.take(240) }
+            return PhoneSensesStatus(
+                configured = obj.optBoolean("configured"), helperUrl = helperUrl,
+                connection = connection, detail = detail,
+            )
         }
     }
 }
