@@ -29,9 +29,11 @@ data class PhoneSensesStatus(
         }
 
         fun parse(output: String): PhoneSensesStatus {
-            val line = output.lineSequence().lastOrNull { it.trim().startsWith("{") }
+            val json = output.lineSequence().lastOrNull { it.trim().startsWith("{") }
                 ?: return PhoneSensesStatus(connection = Connection.Error, detail = "The engine returned no status.")
-            val obj = try { JSONObject(line) } catch (_: Exception) {
+            val obj = try {
+                JSONObject(json)
+            } catch (_: Exception) {
                 return PhoneSensesStatus(connection = Connection.Error, detail = "Could not read the helper status.")
             }
             val connection = when (obj.optString("connection")) {
@@ -43,12 +45,17 @@ data class PhoneSensesStatus(
                 "error" -> Connection.Error
                 else -> Connection.Error
             }
-            val helperUrl = try { safeHelperUrl(obj.optString("helper_url", DEFAULT_HELPER_URL)) }
-                catch (_: Exception) { DEFAULT_HELPER_URL }
-            val rawDetail = obj.opt("detail")
-            val detail = if (rawDetail == null || rawDetail === JSONObject.NULL) null
-                else rawDetail.toString().take(240).ifBlank { null }
-            return PhoneSensesStatus(obj.optBoolean("configured"), helperUrl, connection, detail)
+            val helperUrl = try {
+                safeHelperUrl(obj.optString("helper_url", DEFAULT_HELPER_URL))
+            } catch (_: Exception) {
+                DEFAULT_HELPER_URL
+            }
+            val detail = if (!obj.has("detail") || obj.isNull("detail")) null
+                else obj.optString("detail").take(240).ifBlank { null }
+            return PhoneSensesStatus(
+                configured = obj.optBoolean("configured"), helperUrl = helperUrl,
+                connection = connection, detail = detail,
+            )
         }
     }
 }
