@@ -46,9 +46,16 @@ def safe_url(raw: str) -> str:
 
 def yaml_class():
     try:
-        import hermes_yaml
-        return hermes_yaml.YAML
-    except ImportError as exc:
+        # hermes-py -I ignores the working directory and skips the CLI bootstrap.
+        project_root = Path("/opt/hermes/hermes-agent")
+        sys.path.insert(0, str(project_root))
+        from pm.environments import activate_dependencies
+
+        activate_dependencies(project_root)
+        from hermes_yaml import YAML
+
+        return YAML
+    except (ImportError, OSError, RuntimeError) as exc:
         raise RuntimeError("Hermes YAML support is unavailable in this engine.") from exc
 
 
