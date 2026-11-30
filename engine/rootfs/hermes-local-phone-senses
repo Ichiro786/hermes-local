@@ -1,0 +1,7 @@
+#!/bin/bash
+# Hermes Local Phone Senses setup bridge. Pairing codes are read only from stdin.
+set -u
+export HOME=/root HERMES_HOME=/root/.hermes HERMES_RUNTIME_DIR=/opt/hermes/tools
+PY=/opt/hermes-local/bin/hermes-py
+[ -x "$PY" ] || { echo '{"ok":false,"configured":false,"connection":"error","detail":"Hermes Python runtime is unavailable."}'; exit 2; }
+exec "$PY" -I /opt/hermes-local/bin/hermes_local_phone_senses.py "$@"
