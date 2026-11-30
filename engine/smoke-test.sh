@@ -7,7 +7,8 @@
 # engine, and a chat turn streams through /api/ws once a (stub) Codex sign-in exists.
 # Env: STUB_LLM=<path to scripts/stub-llm.py> (default: next to this repo), CAPTURE_DIR=<dir> for the
 # raw sign-in captures (codex device code, agy URL), SMOKE_NET_CHECKS=0 to skip the live sign-in captures,
-# FEATURES=1 for the feature probe (engine/feature-probe.sh; informational, never fails the smoke).
+# FEATURES=1 for the feature probe (engine/feature-probe.sh; informational, never fails the smoke),
+# SMOKE_PHONE_SENSES=1 to require the Phone Senses bridge (new payloads, not older engine audits).
 set -uo pipefail
 ROOTFS=$(realpath "${1:?rootfs dir}")
 MODE=${2:-chroot}
@@ -65,6 +66,13 @@ fi
 
 # FEATURES=1: also run the feature probe (engine/feature-probe.sh), with the gateway's API server on.
 if [ "${FEATURES:-0}" = 1 ]; then mkdir -p "$M/root/.hermes-local"; echo HL_API_SERVER=1 >"$M/root/.hermes-local/settings.env"; fi
+
+if [ "${SMOKE_PHONE_SENSES:-0}" = 1 ]; then
+  echo "== Phone Senses status reads YAML through the shipped wrapper"
+  run /bin/bash -s <"$(dirname "$(realpath "$0")")/test-phone-senses-status.sh" || {
+    echo "SMOKE ($MODE): Phone Senses status failed"; exit 1;
+  }
+fi
 
 echo "== set password"
 echo "$PW" | run /bin/bash /opt/hermes-local/bin/hermes-local-passwd admin || { echo "SMOKE ($MODE): passwd failed"; exit 1; }
