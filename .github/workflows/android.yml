@@ -98,6 +98,7 @@ jobs:
           MIN_VC: ${{ inputs.min_version_code }}
           COMPARE_RUN: ${{ inputs.compare_run }}
           VERSION: ${{ inputs.version_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bt=$ANDROID_HOME/build-tools/37.0.0
