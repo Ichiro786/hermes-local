@@ -114,7 +114,7 @@ jobs:
           [ "$cert" = "$EXPECTED_CERT" ] || { echo "::error::signing certificate $cert is not $EXPECTED_CERT"; fail=1; }
           if [ -n "$COMPARE_RUN" ]; then
             mkdir -p prev
-            gh run download "$COMPARE_RUN" --repo "$GITHUB_REPOSITORY" -n hermes-local-1.0.0-arm64-v8a -D prev
+            gh run download "$COMPARE_RUN" --repo "$GITHUB_REPOSITORY" -n "hermes-local-${VERSION}-arm64-v8a" -D prev
             read -r ppkg pvc pcert <<<"$(info prev/*.apk)"
             echo "previous build (run $COMPARE_RUN): package=$ppkg versionCode=$pvc cert=$pcert sha256=$(sha256sum prev/*.apk | cut -d' ' -f1)"
             [ "$ppkg" = "$pkg" ] || { echo "::error::package differs from run $COMPARE_RUN ($ppkg)"; fail=1; }

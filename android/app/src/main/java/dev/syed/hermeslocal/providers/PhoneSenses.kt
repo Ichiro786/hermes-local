@@ -29,11 +29,9 @@ data class PhoneSensesStatus(
         }
 
         fun parse(output: String): PhoneSensesStatus {
-            val json = output.lineSequence().lastOrNull { it.trim().startsWith("{") }
+            val line = output.lineSequence().lastOrNull { it.trim().startsWith("{") }
                 ?: return PhoneSensesStatus(connection = Connection.Error, detail = "The engine returned no status.")
-            val obj = try {
-                JSONObject(json)
-            } catch (_: Exception) {
+            val obj = try { JSONObject(line) } catch (_: Exception) {
                 return PhoneSensesStatus(connection = Connection.Error, detail = "Could not read the helper status.")
             }
             val connection = when (obj.optString("connection")) {
@@ -45,16 +43,12 @@ data class PhoneSensesStatus(
                 "error" -> Connection.Error
                 else -> Connection.Error
             }
-            val helperUrl = try {
-                safeHelperUrl(obj.optString("helper_url", DEFAULT_HELPER_URL))
-            } catch (_: Exception) {
-                DEFAULT_HELPER_URL
-            }
-            val detail = obj.optString("detail").let { if (it == "null" || it.isBlank()) null else it.take(240) }
-            return PhoneSensesStatus(
-                configured = obj.optBoolean("configured"), helperUrl = helperUrl,
-                connection = connection, detail = detail,
-            )
+            val helperUrl = try { safeHelperUrl(obj.optString("helper_url", DEFAULT_HELPER_URL)) }
+                catch (_: Exception) { DEFAULT_HELPER_URL }
+            val rawDetail = obj.opt("detail")
+            val detail = if (rawDetail == null || rawDetail === JSONObject.NULL) null
+                else rawDetail.toString().take(240).ifBlank { null }
+            return PhoneSensesStatus(obj.optBoolean("configured"), helperUrl, connection, detail)
         }
     }
 }
@@ -85,12 +79,10 @@ object PhoneSenses {
         _status.value = _status.value?.copy(connection = PhoneSensesStatus.Connection.Checking)
         job = AppController.scope.launch {
             try {
-                val result = AppController.runner.run(
-                    command + listOf("configure", helperUrl.trim()), stdin = token + "\n", timeoutSec = 45,
-                )
+                val result = AppController.runner.run(command + listOf("configure", helperUrl.trim()), stdin = token + "\n", timeoutSec = 45)
                 val parsed = PhoneSensesStatus.parse(result.output)
                 _status.value = if (result.exitCode == 0 && parsed.connection == PhoneSensesStatus.Connection.Verified) parsed
-                else parsed.copy(configured = _status.value?.configured ?: false, helperUrl = _status.value?.helperUrl ?: PhoneSensesStatus.DEFAULT_HELPER_URL)
+                    else parsed.copy(configured = _status.value?.configured ?: false, helperUrl = _status.value?.helperUrl ?: PhoneSensesStatus.DEFAULT_HELPER_URL)
             } catch (_: Exception) {
                 _status.value = PhoneSensesStatus(connection = PhoneSensesStatus.Connection.Error, detail = "Phone Senses pairing failed.")
             }
