@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import dev.syed.hermeslocal.ui.HermesTheme
 import dev.syed.hermeslocal.ui.LogsScreen
 import dev.syed.hermeslocal.ui.MainScreen
+import dev.syed.hermeslocal.ui.PhoneSensesScreen
 import dev.syed.hermeslocal.ui.ProvidersScreen
 import dev.syed.hermeslocal.ui.SettingsScreen
 import dev.syed.hermeslocal.ui.StorageScreen

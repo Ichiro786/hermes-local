@@ -129,6 +129,7 @@ fun PhoneSensesScreen(onBack: () -> Unit) {
     )
 }
 
+@Composable
 private fun statusLine(status: PhoneSensesStatus?): String = when {
     status == null -> "Reading pairing status…"
     status.connection == PhoneSensesStatus.Connection.Checking -> "Checking signed connection…"
@@ -141,6 +142,7 @@ private fun statusLine(status: PhoneSensesStatus?): String = when {
     else -> "Pairing code not set"
 }
 
+@Composable
 private fun statusColor(status: PhoneSensesStatus?) = when (status?.connection) {
     PhoneSensesStatus.Connection.Verified -> MaterialTheme.colorScheme.primary
     PhoneSensesStatus.Connection.Unreachable, PhoneSensesStatus.Connection.Unauthorized, PhoneSensesStatus.Connection.Error -> MaterialTheme.colorScheme.error
