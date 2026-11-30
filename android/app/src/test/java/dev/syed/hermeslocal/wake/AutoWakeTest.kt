@@ -128,7 +128,7 @@ class AutoWakeTest {
         fun event(type: Int, pkg: String) = android.view.accessibility.AccessibilityEvent.obtain(type).apply { packageName = pkg }
         service.onAccessibilityEvent(event(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, "com.other.app"))
         service.onAccessibilityEvent(event(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED, WakePolicy.OFFICIAL_HERMES))
-        assertNull(AutoWake.last.value) // nothing was attempted or recorded
+        assertEquals(null, AutoWake.last.value) // nothing was attempted or recorded
         // The official app's window: an attempt (a start is due; it is then debounced).
         service.onAccessibilityEvent(event(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, WakePolicy.OFFICIAL_HERMES))
         assertEquals(WakePolicy.Decision.Debounced, AutoWake.onHermesForeground(app))
