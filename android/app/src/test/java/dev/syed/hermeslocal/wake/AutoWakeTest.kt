@@ -1,11 +1,13 @@
 package dev.syed.hermeslocal.wake
 
 import android.app.Application
+import android.os.Looper
 import android.provider.Settings as AndroidSettings
 import dev.syed.hermeslocal.engine.EnginePaths
 import dev.syed.hermeslocal.engine.EngineState
 import dev.syed.hermeslocal.engine.Phase
 import dev.syed.hermeslocal.engine.Settings
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +19,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.Shadows.shadowOf
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -41,6 +45,9 @@ class AutoWakeTest {
     }
 
     @After fun tearDown() {
+        val starts = CompletableFuture.runAsync { runBlocking { AutoWake.awaitStartsForTest() } }
+        while (!starts.isDone) shadowOf(Looper.getMainLooper()).idle()
+        starts.join()
         AutoWake.resetForTest()
         EngineState.set { it.copy(phase = Phase.Stopped) }
         grant(false)
