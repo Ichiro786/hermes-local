@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.syed.hermeslocal.engine.EngineState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import dev.syed.hermeslocal.ui.BackupScreen
 import dev.syed.hermeslocal.ui.HermesTheme
 import dev.syed.hermeslocal.ui.LogsScreen
 import dev.syed.hermeslocal.ui.MainScreen
@@ -37,8 +38,9 @@ import dev.syed.hermeslocal.ui.PhoneSensesScreen
 import dev.syed.hermeslocal.ui.ProvidersScreen
 import dev.syed.hermeslocal.ui.SettingsScreen
 import dev.syed.hermeslocal.ui.StorageScreen
+import dev.syed.hermeslocal.ui.TerminalScreen
 
-enum class Screen { Main, Settings, Providers, Logs, Storage, PhoneSenses }
+enum class Screen { Main, Settings, Providers, Logs, Storage, PhoneSenses, Backup, Terminal }
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -102,7 +104,7 @@ class MainActivity : ComponentActivity() {
                 }
                 BackHandler(enabled = screen != Screen.Main) {
                     screen = when (screen) {
-                        Screen.Logs, Screen.Storage, Screen.PhoneSenses -> Screen.Settings
+                        Screen.Logs, Screen.Storage, Screen.PhoneSenses, Screen.Backup, Screen.Terminal -> Screen.Settings
                         else -> Screen.Main
                     }
                 }
@@ -124,6 +126,8 @@ class MainActivity : ComponentActivity() {
                             Screen.Logs -> LogsScreen(onBack = { screen = Screen.Settings })
                             Screen.Storage -> StorageScreen(status, onBack = { screen = Screen.Settings })
                             Screen.PhoneSenses -> PhoneSensesScreen(onBack = { screen = Screen.Settings })
+                            Screen.Backup -> BackupScreen(status, onBack = { screen = Screen.Settings })
+                            Screen.Terminal -> TerminalScreen(onBack = { screen = Screen.Settings })
                         }
                     }
                 }
