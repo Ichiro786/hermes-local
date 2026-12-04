@@ -79,6 +79,8 @@ Use for chat picks which provider answers. Voice keys (OpenAI, Gemini) are separ
 - **Dashboard:** `http://127.0.0.1:9119` on the phone, or the LAN address shown on Home when LAN access is on. Login is user `admin` with your dashboard password.
 - **API server:** enable the OpenAI-compatible API server in Settings to expose Hermes on port 8642 with a bearer key.
 
+See [same-phone client verification](docs/official-client-verification.md) for the localhost handoff, Android 17 profile boundaries, and device test checklist.
+
 ## Known limitations
 
 - The official Hermes Android beta is distributed by Nous Research through Firebase App Distribution and was reported full in November 2026. Auto-wake only triggers from that app; other Hermes clients still work with Hermes Local, they just don't trigger auto-wake.
