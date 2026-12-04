@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.net.URI
+import java.net.URISyntaxException
 
 /** Status intentionally contains no credential or secret-bearing raw output. */
 data class PhoneSensesStatus(
@@ -19,13 +21,45 @@ data class PhoneSensesStatus(
 
     companion object {
         const val DEFAULT_HELPER_URL = "http://127.0.0.1:8765"
+        private const val INVALID_HELPER_ORIGIN = "The engine returned an invalid helper origin."
+        // Keep this origin grammar in sync with hermes_local_phone_senses.py.
+        private val origin = Regex("""([A-Za-z]+)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]+))?/?""")
+        private val dnsLabel = Regex("""[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?""")
+        private val loopback = setOf("127.0.0.1", "localhost", "[::1]")
 
-        private fun safeHelperUrl(raw: String): String {
-            val uri = java.net.URI(raw.trim())
-            require(uri.scheme == "http" || uri.scheme == "https")
-            require(uri.rawUserInfo == null && uri.rawPath.isNullOrEmpty() && uri.rawQuery == null && uri.rawFragment == null)
-            require(uri.scheme == "https" || uri.host in setOf("127.0.0.1", "localhost", "::1"))
-            return uri.toASCIIString().trimEnd('/')
+        private fun isIpv4(host: String): Boolean {
+            val octets = host.split('.')
+            return octets.size == 4 && octets.all { part ->
+                part.length in 1..3 && part.all { it in '0'..'9' } &&
+                    (part.length == 1 || part[0] != '0') && part.toInt() <= 255
+            }
+        }
+
+        private fun safeHelperUrl(raw: String): String? {
+            val match = origin.matchEntire(raw.trim(' ', '\t', '\r', '\n')) ?: return null
+            val (rawScheme, rawHost) = match.destructured
+            val scheme = rawScheme.lowercase()
+            val host = rawHost.lowercase()
+            if (scheme != "http" && scheme != "https" || scheme == "http" && host !in loopback) return null
+            if (host.startsWith('[')) {
+                val literal = host.substring(1, host.lastIndex)
+                if ('.' in literal && !isIpv4(literal.substringAfterLast(':'))) return null
+                // URI validates the IPv6 syntax without DNS; the grammar already excludes scopes.
+                try {
+                    if (URI("$scheme://$host").host == null) return null
+                } catch (_: URISyntaxException) {
+                    return null
+                }
+            } else {
+                val name = host.removeSuffix(".")
+                val labels = name.split('.')
+                if (name.length > 253 || !labels.all(dnsLabel::matches)) return null
+                if (labels.size > 1 && labels.last()[0] !in 'a'..'z' && !isIpv4(host)) return null
+            }
+            val rawPort = match.groups[3]?.value ?: return "$scheme://$host"
+            val port = rawPort.trimStart('0')
+            if (port.isEmpty() || port.length > 5 || port.toInt() > 65535) return null
+            return "$scheme://$host:$port"
         }
 
         fun parse(output: String): PhoneSensesStatus {
@@ -45,15 +79,15 @@ data class PhoneSensesStatus(
                 "error" -> Connection.Error
                 else -> Connection.Error
             }
-            val helperUrl = try {
-                safeHelperUrl(obj.optString("helper_url", DEFAULT_HELPER_URL))
-            } catch (_: Exception) {
-                DEFAULT_HELPER_URL
+            val configured = obj.optBoolean("configured")
+            val helperUrl = (obj.opt("helper_url") as? String)?.let(::safeHelperUrl)
+            if (helperUrl == null && (connection == Connection.Verified || obj.has("helper_url"))) {
+                return PhoneSensesStatus(configured = configured, connection = Connection.Error, detail = INVALID_HELPER_ORIGIN)
             }
             val detail = if (!obj.has("detail") || obj.isNull("detail")) null
                 else obj.optString("detail").take(240).ifBlank { null }
             return PhoneSensesStatus(
-                configured = obj.optBoolean("configured"), helperUrl = helperUrl,
+                configured = configured, helperUrl = helperUrl ?: DEFAULT_HELPER_URL,
                 connection = connection, detail = detail,
             )
         }

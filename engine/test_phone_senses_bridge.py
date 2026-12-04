@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Offline regression checks for Phone Senses bridge safeguards."""
 import importlib.util
+import io
 import json
 import os
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -18,13 +20,47 @@ spec.loader.exec_module(bridge)
 
 
 def test_url_validation():
-    assert bridge.safe_url("http://127.0.0.1:8765") == "http://127.0.0.1:8765"
-    for value in ("http://example.com:8765", "http://u:p@127.0.0.1", "https://host/path", "ftp://host"):
+    for value, expected in (
+        ("http://127.0.0.1:8765", "http://127.0.0.1:8765"),
+        ("http://localhost:8765", "http://localhost:8765"),
+        ("http://[::1]:8765", "http://[::1]:8765"),
+        ("  HTTPS://Helper.Example:00443/  ", "https://helper.example:443"),
+        ("https://[2001:DB8::1]:8765", "https://[2001:db8::1]:8765"),
+        ("https://192.0.2.1", "https://192.0.2.1"),
+    ):
+        assert bridge.safe_url(value) == expected
+    for value in (
+        "https:opaque", "https:///", "https://bad_host", "https://helper%2eexample",
+        "https://helper.example:", "https://helper.example:0", "https://helper.example:65536",
+        "https://helper.example:-1", "https://helper.example:port", "https://@helper.example",
+        "https://user:password@helper.example",
+        "https://helper.example/path", "https://helper.example//", "https://helper.example?",
+        "https://helper.example#", "https://helper.example\\x", "https://hel\tper.example",
+        "https://[::1", "https://[::1%lo]", "https://192.0.002.1", "https://192.0.2.999",
+        "http://example.test", "http://localhost.example", "http://127.0.0.2", "http://127.1",
+        "http://[::2]", "http://[::ffff:127.0.0.1]", "ftp://localhost",
+    ):
         try:
             bridge.safe_url(value)
         except ValueError:
             continue
         raise AssertionError(f"unsafe URL accepted: {value}")
+
+
+def test_configure_invalid_origin_uses_fixed_error():
+    config = {"plugins": {"enabled": ["phone-senses"]}}
+    for value in ("https://helper.example:sample-port", "https://[::1", "https://helper.example:65536"):
+        output = io.StringIO()
+        with (patch.object(sys, "argv", ["bridge", "configure", value]),
+              patch.object(bridge, "read_token", return_value=""),
+              patch.object(bridge, "load_config", return_value=(None, None, config, None)),
+              patch.object(bridge, "signed_ping") as ping, redirect_stdout(output)):
+            assert bridge.main() == 2
+            ping.assert_not_called()
+        assert json.loads(output.getvalue()) == {
+            "ok": False, "configured": False, "helper_url": bridge.DEFAULT_URL, "connection": "error",
+            "detail": "Enter a valid helper base URL without credentials. Use HTTPS for remote helpers.",
+        }
 
 
 def test_enablement_reads_global_plugins_list():
@@ -82,7 +118,7 @@ def test_pairing_rollback_on_config_replace_failure():
 
 
 if __name__ == "__main__":
-    checks = [test_url_validation, test_enablement_reads_global_plugins_list,
+    checks = [test_url_validation, test_configure_invalid_origin_uses_fixed_error, test_enablement_reads_global_plugins_list,
               test_signed_ping_requires_expected_payload,
               test_forget_preserves_other_entries_and_mode,
               test_pairing_rollback_on_config_replace_failure]

@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -23,6 +24,12 @@ TOKEN_NAME = "PHONE_SENSES_TOKEN"
 MAX_TOKEN_LENGTH = 512
 MAX_RESPONSE = 8192
 TIMEOUT = 5
+INVALID_HELPER_URL = "Enter a valid helper base URL without credentials. Use HTTPS for remote helpers."
+
+# Keep this origin grammar in sync with PhoneSensesStatus on Android. Parse before
+# passing the origin to a URL library, which may silently strip invalid characters.
+ORIGIN = re.compile(r"([A-Za-z]+)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::([0-9]+))?/?")
+DNS_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 
 def emit(connection: str, *, configured: bool, helper_url: str = DEFAULT_URL, detail: str = "", exit_code: int = 0) -> int:
@@ -32,16 +39,34 @@ def emit(connection: str, *, configured: bool, helper_url: str = DEFAULT_URL, de
 
 
 def safe_url(raw: str) -> str:
-    parts = urllib.parse.urlsplit(raw.strip())
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
-        raise ValueError("Use an http(s) helper URL without embedded credentials.")
-    if parts.path not in ("", "/") or parts.query or parts.fragment:
-        raise ValueError("Enter only the helper base URL, such as http://127.0.0.1:8765.")
-    if parts.scheme == "http" and parts.hostname not in ("127.0.0.1", "localhost", "::1"):
-        raise ValueError("For safety, HTTP is allowed only for loopback. Use HTTPS for a remote helper.")
-    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    port = f":{parts.port}" if parts.port else ""
-    return f"{parts.scheme}://{host}{port}"
+    match = ORIGIN.fullmatch(raw.strip(" \t\r\n"))
+    if match is None:
+        raise ValueError(INVALID_HELPER_URL)
+    scheme, host, port = match.groups()
+    scheme, host = scheme.lower(), host.lower()
+    if scheme not in ("http", "https") or (scheme == "http" and host not in ("127.0.0.1", "localhost", "[::1]")):
+        raise ValueError(INVALID_HELPER_URL)
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            raise ValueError(INVALID_HELPER_URL) from None
+    else:
+        name = host.removesuffix(".")
+        labels = name.split(".")
+        if len(name) > 253 or not all(DNS_LABEL.fullmatch(label) for label in labels):
+            raise ValueError(INVALID_HELPER_URL)
+        if len(labels) > 1 and not labels[-1][0].isalpha():
+            try:
+                ipaddress.IPv4Address(host)
+            except ValueError:
+                raise ValueError(INVALID_HELPER_URL) from None
+    if port is None:
+        return f"{scheme}://{host}"
+    port = port.lstrip("0")
+    if not port or len(port) > 5 or int(port) > 65535:
+        raise ValueError(INVALID_HELPER_URL)
+    return f"{scheme}://{host}:{port}"
 
 
 def yaml_class():
@@ -245,8 +270,8 @@ def main() -> int:
             return emit("error", configured=bool(token_before), helper_url=helper_url, detail="A helper base URL is required.", exit_code=2)
         try:
             url = safe_url(sys.argv[2])
-        except (ValueError, UnicodeError) as exc:
-            return emit("error", configured=bool(token_before), helper_url=helper_url, detail=str(exc), exit_code=2)
+        except ValueError:
+            return emit("error", configured=bool(token_before), helper_url=helper_url, detail=INVALID_HELPER_URL, exit_code=2)
         token = sys.stdin.readline(MAX_TOKEN_LENGTH + 2).strip()
         if not token or len(token) > MAX_TOKEN_LENGTH or any(ord(c) < 33 or ord(c) > 126 for c in token):
             return emit("error", configured=bool(token_before), helper_url=helper_url, detail="Pairing code is malformed; previous settings were kept.", exit_code=2)
