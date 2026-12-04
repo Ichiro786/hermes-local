@@ -21,11 +21,14 @@ import dev.syed.hermeslocal.engine.EngineService
 import dev.syed.hermeslocal.engine.EngineState
 import dev.syed.hermeslocal.engine.Settings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
@@ -55,6 +58,7 @@ object AutoWake {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lock = Any()
+    private val startJobs = mutableSetOf<Job>()
     @Volatile private var lastAttemptAt = 0L
     private var service: WeakReference<AutoWakeService>? = null
 
@@ -86,6 +90,15 @@ object AutoWake {
         service = null
         _connected.value = false
         _last.value = null
+    }
+
+    /** Tests only: wait until all outstanding start jobs have finished. */
+    internal suspend fun awaitStartsForTest() {
+        while (true) {
+            val jobs = synchronized(lock) { startJobs.toList() }
+            if (jobs.isEmpty()) return
+            jobs.joinAll()
+        }
     }
 
     // --- service lifecycle -------------------------------------------------------------------------------------
@@ -141,7 +154,7 @@ object AutoWake {
     }
 
     private fun start(app: Context, port: Int) {
-        scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             // An engine already answering on the port (for example one the system restarted a moment ago) is left
             // alone: a second Hermes on the same port would only fail.
             if (withContext(Dispatchers.IO) { EngineService.probe(port) }) {
@@ -160,6 +173,9 @@ object AutoWake {
                 record(app, "Android blocked the background start; tap the notification to start Hermes")
             }
         }
+        synchronized(lock) { startJobs += job }
+        job.invokeOnCompletion { synchronized(lock) { startJobs -= job } }
+        job.start()
     }
 
     private fun thermalStatus(app: Context): Int =
