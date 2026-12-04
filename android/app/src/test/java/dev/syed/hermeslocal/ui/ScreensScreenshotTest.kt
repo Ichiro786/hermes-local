@@ -66,6 +66,11 @@ class ScreensScreenshotTest {
     }
     @Test fun settings() = shot("t5-settings") { SettingsScreen(EngineStatus(phase = Phase.Stopped), ready, onBack = {}, onNavigate = {}) }
     @Test fun storage() = shot("t5-storage", ms = 4000) { StorageScreen(EngineStatus(phase = Phase.Stopped), onBack = {}) }
+    @Test fun backup() = shot("t5-backup", ms = 4000) { BackupScreen(EngineStatus(phase = Phase.NotInstalled), onBack = {}) }
+    @Test fun terminal() {
+        AppController.settings.update { copy(terminalWarningShown = true) }
+        shot("t5-terminal") { TerminalScreen(onBack = {}) }
+    }
     @Test fun logs() = shot("t5-logs") { LogsScreen(onBack = {}) }
     @Test fun providers() = shot("t5-providers", ms = 3000) { ProvidersScreen(EngineStatus(phase = Phase.Stopped), onBack = {}) }
 }
