@@ -73,6 +73,16 @@ Sign in from the Providers screen. Each provider keeps its own sign-in, and you 
 
 Use for chat picks which provider answers. Voice keys (OpenAI, Gemini) are separate, under Settings, Voice.
 
+## Back up Hermes data
+
+In **Backup & restore**, choose **Back up everything** for a full ZIP or **Export** beside a profile for a `.tar.gz`. Choose a writable folder in Android’s picker. Canceling the picker does not generate an archive. Android may restrict which folders can be selected; try a writable subfolder if a storage root is unavailable.
+
+Both exports can contain private data. A full backup can include sign-ins and API keys; do not assume a profile archive is safe to share publicly. To share a saved archive, open the selected folder in your Files app. The app does not create a separate share copy or remove older backups, exports, or share copies.
+
+The app generates the archive in private app storage and opens it for reading before asking Android’s document provider to create a new file in the selected folder. Android’s [`DocumentsProvider.createDocument`](https://developer.android.com/reference/android/provider/DocumentsProvider#createDocument(java.lang.String,%20java.lang.String,%20java.lang.String)) contract requires a new document ID; a provider may change the requested filename to avoid a conflict. Existing documents are not selected as write targets. A write failure or interruption can still leave an empty or partial **new** file. Check the folder and remove any incomplete export before retrying.
+
+The app attempts to remove the temporary archive after each save attempt and reports cleanup failures. If Android force-stops or kills the process, cleanup cannot run and a temporary archive may remain in private app storage. There is no automatic sweep of old copies or interrupted staging directories.
+
 ## Terminal and dashboard
 
 - **Terminal:** the official Hermes app, Terminal, host `127.0.0.1`, user `admin`, port `2222`, password is your dashboard password. The SSH server starts with the engine.

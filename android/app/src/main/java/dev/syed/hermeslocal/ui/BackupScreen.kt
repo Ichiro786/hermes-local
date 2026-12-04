@@ -1,12 +1,12 @@
 package dev.syed.hermeslocal.ui
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.MainThread
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,7 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.syed.hermeslocal.AppController
 import dev.syed.hermeslocal.engine.CommandRunner
 import dev.syed.hermeslocal.engine.EngineState
@@ -48,7 +48,10 @@ import dev.syed.hermeslocal.engine.EngineStatus
 import dev.syed.hermeslocal.engine.NativeFs
 import dev.syed.hermeslocal.engine.Phase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -58,13 +61,14 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.zip.ZipFile
 
-private const val EXPORT_DIR = "/tmp/hermes-local-backup"
+internal const val BACKUP_STAGING_DIR = "/tmp/hermes-local-archive-save"
 private const val IMPORT_DIR = "/tmp/hermes-local-import"
 private const val COPY_BUFFER = 64 * 1024
 private const val STOP_FIRST = "Stop Hermes with the lever first."
-private const val SECRET_WARNING = "This backup contains your sign-ins and API keys. Anyone with this file can use " +
-    "your accounts. Share it only with yourself, and delete it from shared folders after importing."
-private const val PROFILE_WARNING = "Profile export never includes sign-ins or API keys. You will sign in again on the other machine."
+private const val SECRET_WARNING = "A full backup can contain sign-ins, API keys, and other private data. " +
+    "Anyone with the archive may be able to access your accounts. Keep it private."
+private const val PROFILE_WARNING = "A profile archive can contain private data. Keep it private. " +
+    "To share it, use your Files app after saving."
 private val backupStamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", java.util.Locale.ROOT)
 private val backupDate = Regex("""hermes-backup-(\d{8}|\d{4}-\d{2}-\d{2})-(\d{6})\.zip""", RegexOption.IGNORE_CASE)
 private val importedId = Regex("""(?m)^✓ Imported profile '($profileId)' at """)
@@ -80,16 +84,16 @@ private val Phase.blocksImport get() = this == Phase.Running || this == Phase.St
 fun BackupScreen(status: EngineStatus, onBack: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
-    val shareDir = remember(app) { File(app.cacheDir, "share") }
-    var shareReady by remember { mutableStateOf(false) }
+    val exports = AppController.backupExport
+    val exportState by exports.state.collectAsStateWithLifecycle()
     var total by remember { mutableStateOf<Long?>(null) }
     var sizeError by remember { mutableStateOf<String?>(null) }
     var profiles by remember { mutableStateOf<List<ProfileInfo>?>(null) }
     var profileError by remember { mutableStateOf<String?>(null) }
     var work by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
-    var exportedPath by rememberSaveable { mutableStateOf<String?>(null) }
-    val exported = exportedPath?.let { AppController.paths.guestFile(it) }
+    var pendingFullExport by rememberSaveable { mutableStateOf(false) }
+    var pendingProfileExport by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmBackup by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<ImportArchive?>(null) }
     var keepHost by remember { mutableStateOf(false) }
@@ -97,7 +101,7 @@ fun BackupScreen(status: EngineStatus, onBack: () -> Unit) {
     var newName by remember { mutableStateOf("") }
 
     fun workOn(label: String, block: suspend () -> Unit) {
-        if (work != null) return
+        if (work != null || exports.state.value.work != null) return
         work = label
         message = null
         AppController.scope.launch {
@@ -106,7 +110,7 @@ fun BackupScreen(status: EngineStatus, onBack: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: "The operation failed."
+                message = backupOperationMessage(e)
             } finally {
                 work = null
             }
@@ -114,19 +118,6 @@ fun BackupScreen(status: EngineStatus, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
-        launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    shareDir.listFiles()?.filter { archiveKind(it.name) != null }?.forEach { clearSharedArchive(app, it) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                message = e.message ?: "Could not remove old share copies."
-            } finally {
-                shareReady = true
-            }
-        }
         launch {
             try {
                 total = withContext(Dispatchers.IO) { AppController.storage.scan().total }
@@ -197,72 +188,35 @@ fun BackupScreen(status: EngineStatus, onBack: () -> Unit) {
         }
     }
 
-    fun saveArchive(uri: Uri) {
-        val file = exported ?: return
-        workOn("Saving…") {
-            withContext(Dispatchers.IO) {
-                val destination = app.contentResolver.openOutputStream(uri)
-                    ?: throw IOException("Could not open the destination file.")
-                destination.use { out -> file.inputStream().use { input -> input.copyTo(out, COPY_BUFFER) } }
-            }
-            message = "Saved ${file.name}."
-        }
-    }
-
     val pickZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         it?.let { uri -> selectArchive(uri, ArchiveKind.FULL_ZIP) }
     }
     val pickProfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         it?.let { uri -> selectArchive(uri, ArchiveKind.PROFILE_TAR_GZ) }
     }
-    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ArchiveKind.FULL_ZIP.mimeType)) {
-        it?.let(::saveArchive)
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder ->
+        val awaitingFolder = pendingFullExport
+        pendingFullExport = false
+        if (folder != null && awaitingFolder && work == null) exports.saveFull(folder)
     }
-    val saveProfile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ArchiveKind.PROFILE_TAR_GZ.mimeType)) {
-        it?.let(::saveArchive)
+    val saveProfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder ->
+        val profile = pendingProfileExport
+        pendingProfileExport = null
+        if (folder != null && profile != null && work == null) exports.saveProfile(folder, profile)
     }
 
-    val idle = work == null
+    fun canChooseExport() = work == null && exports.state.value.work == null &&
+        !pendingFullExport && pendingProfileExport == null
+
+    val activeWork = work ?: exportState.work
+    val idle = activeWork == null && !pendingFullExport && pendingProfileExport == null
     val canImport = idle && !status.phase.blocksImport && status.phase != Phase.Installing && status.phase != Phase.NotInstalled
     BackHandler(enabled = !idle) {}
     ScreenFrame("Backup & restore", onBack = { if (idle) onBack() }) {
-        work?.let {
+        activeWork?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium)
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        val kind = exported?.let { archiveKind(it.name) }
-        if (exported != null && kind != null) {
-            BackupGroup {
-                Text(exported.name, style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = idle && shareReady, onClick = {
-                        workOn("Preparing to share…") {
-                            val uri = withContext(Dispatchers.IO) {
-                                shareDir.mkdirs()
-                                val copy = File(shareDir, exported.name)
-                                clearSharedArchive(app, copy)
-                                try {
-                                    exported.copyTo(copy, bufferSize = COPY_BUFFER)
-                                    FileProvider.getUriForFile(app, "${app.packageName}.files", copy)
-                                } catch (e: Exception) {
-                                    copy.delete()
-                                    throw e
-                                }
-                            }
-                            val send = Intent(Intent.ACTION_SEND).setType(kind.mimeType)
-                                .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            context.startActivity(
-                                Intent.createChooser(send, "Share Hermes archive").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
-                    }) { Text("Share") }
-                    FilledTonalButton(enabled = idle, onClick = {
-                        if (kind == ArchiveKind.FULL_ZIP) saveZip.launch(exported.name) else saveProfile.launch(exported.name)
-                    }) { Text("Save to files") }
-                }
-            }
-        }
-
         SectionChip(Icons.Rounded.Download, "Full backup")
         BackupGroup {
             Text(total?.let { "App data on this phone: ${bytesLabel(it)}" } ?: sizeError ?: "Measuring app data…")
@@ -285,8 +239,9 @@ fun BackupScreen(status: EngineStatus, onBack: () -> Unit) {
                             Modifier.weight(1f),
                         )
                         TextButton(enabled = idle, onClick = {
-                            workOn("Exporting ${profile.name}…") {
-                                exportedPath = withContext(Dispatchers.IO) { makeArchive(profile.name) }
+                            if (canChooseExport()) {
+                                pendingProfileExport = profile.name
+                                saveProfile.launch(null)
                             }
                         }) { Text("Export") }
                     }
@@ -308,21 +263,12 @@ fun BackupScreen(status: EngineStatus, onBack: () -> Unit) {
     }
 
     if (confirmBackup) ConfirmDialog(
-        "Back up everything?", SECRET_WARNING, "Back up", { confirmBackup = false },
+        "Back up everything?", "$SECRET_WARNING\n\nChoose a writable folder. To share the backup, use your Files app after saving.",
+        "Choose location", { confirmBackup = false },
     ) {
-        workOn("Backing up…") {
-            withContext(Dispatchers.IO) {
-                val estimate = AppController.storage.scan().total
-                val usable = app.filesDir.usableSpace
-                if (usable / 2 < estimate) {
-                    throw IOException("App data: ${bytesLabel(estimate)}. Free space: ${bytesLabel(usable)}. " +
-                        "A full backup needs at least twice the app data size free.")
-                }
-                if (EngineState.status.value.phase != Phase.Running) {
-                    throw IOException("Start Hermes with the lever to make a full backup.")
-                }
-                makeArchive(null)
-            }.let { exportedPath = it }
+        if (canChooseExport()) {
+            pendingFullExport = true
+            saveZip.launch(null)
         }
     }
 
@@ -357,10 +303,10 @@ fun BackupScreen(status: EngineStatus, onBack: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Checkbox(checked = keepHost, onCheckedChange = null, modifier = Modifier.padding(12.dp))
-                            Text("Keep this phone's sign-ins and settings, only take the backup's bots and data")
+                            Text("Ask Hermes to preserve this phone’s Nous sign-in and host-managed settings")
                         }
                         if (keepHost) {
-                            Text("Keeps Nous sign-in and host-managed settings. Other provider credentials can come from the archive.")
+                            Text("Other provider credentials can still come from the archive.")
                             Text("Hermes first makes a safety backup of this phone’s data. This uses disk space and takes time.")
                         }
                     }
@@ -384,13 +330,75 @@ fun BackupScreen(status: EngineStatus, onBack: () -> Unit) {
         )
     }
 
-    message?.let { details ->
+    (message ?: exportState.message)?.let { details ->
+        val dismiss = { if (message != null) message = null else exports.dismissMessage() }
         AlertDialog(
-            onDismissRequest = { message = null },
+            onDismissRequest = dismiss,
             title = { Text("Backup & restore") },
             text = { Text(details, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { message = null }) { Text("OK") } },
+            confirmButton = { TextButton(onClick = dismiss) { Text("OK") } },
         )
+    }
+}
+
+/** Progress and outcome live for as long as the application-scoped export job. */
+internal class BackupExport(context: Context, private val scope: CoroutineScope) {
+    private val app = context.applicationContext
+
+    data class State(val work: String? = null, val message: String? = null)
+
+    private val mutableState = MutableStateFlow(State())
+    val state = mutableState.asStateFlow()
+
+    @MainThread
+    fun saveFull(tree: Uri) = save("Saving full backup…", "full backup") {
+        val estimate = AppController.storage.scan().total
+        val usable = app.filesDir.usableSpace
+        if (usable / 2 < estimate) {
+            throw IOException("App data: ${bytesLabel(estimate)}. Free space: ${bytesLabel(usable)}. " +
+                "A full backup needs at least twice the app data size free.")
+        }
+        if (EngineState.status.value.phase != Phase.Running) {
+            throw IOException("Start Hermes with the lever to make a full backup.")
+        }
+        val name = "hermes-backup-${LocalDateTime.now().format(backupStamp)}.zip"
+        saveBackupToTree(app, tree, ArchiveKind.FULL_ZIP, name) { guest ->
+            AppController.runner.run(listOf("hermes", "backup", "-o", guest), timeoutSec = 1200).requireSuccess()
+        }
+    }
+
+    @MainThread
+    fun saveProfile(tree: Uri, profile: String) = save("Saving $profile…", "profile archive") {
+        require(profileId.matches(profile))
+        val name = "$profile-${LocalDateTime.now().format(backupStamp)}.tar.gz"
+        saveBackupToTree(app, tree, ArchiveKind.PROFILE_TAR_GZ, name) { guest ->
+            AppController.runner.run(listOf("hermes", "profile", "export", profile, "-o", guest), timeoutSec = 600).requireSuccess()
+        }
+    }
+
+    @MainThread
+    fun dismissMessage() {
+        mutableState.value = mutableState.value.copy(message = null)
+    }
+
+    @MainThread
+    private fun save(label: String, archive: String, block: suspend () -> Unit) {
+        // Claim the shared slot before launching, even if the UI has not recomposed yet.
+        if (mutableState.value.work != null) return
+        mutableState.value = State(work = label)
+        scope.launch {
+            var message: String? = null
+            try {
+                withContext(Dispatchers.IO) { block() }
+                message = "Saved the $archive in the selected folder. To share it, use your Files app."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = backupOperationMessage(e)
+            } finally {
+                mutableState.value = State(message = message)
+            }
+        }
     }
 }
 
@@ -415,34 +423,25 @@ private suspend fun listProfiles(): List<ProfileInfo> {
     return parseProfileList(result.output)
 }
 
-private fun clearSharedArchive(context: Context, file: File) {
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-    context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    if (file.exists() && !file.delete()) throw IOException("Could not remove the previous share copy of ${file.name}.")
-}
-
-private fun freshGuestDir(base: String): String {
+private fun guestArchiveDirectory(base: String): File {
     val paths = AppController.paths
     val parent = paths.guestFile(base)
     check(parent.canonicalFile == File(paths.rootfs.canonicalFile, base.trimStart('/'))) { "Invalid guest archive directory." }
     if (!parent.mkdirs() && !parent.isDirectory) throw IOException("Could not create $base.")
-    return "$base/${Files.createTempDirectory(parent.toPath(), "archive-").fileName}"
+    return parent
 }
 
-private suspend fun makeArchive(profile: String?): String {
-    val dir = freshGuestDir(EXPORT_DIR)
-    val name = if (profile == null) "hermes-backup-${LocalDateTime.now().format(backupStamp)}.zip" else "$profile.tar.gz"
-    val guest = "$dir/$name"
-    val command = if (profile == null) listOf("hermes", "backup") else listOf("hermes", "profile", "export", profile)
-    try {
-        val result = AppController.runner.run(command + listOf("-o", guest), timeoutSec = if (profile == null) 1200 else 600)
-        result.requireSuccess()
-        if (!AppController.paths.guestFile(guest).isFile) throw IOException("Hermes did not create the archive.\n${result.details()}")
-        return guest
-    } catch (e: Exception) {
-        NativeFs.deleteTree(AppController.paths.guestFile(dir))
-        throw e
-    }
+private fun freshGuestDir(base: String): String =
+    "$base/${Files.createTempDirectory(guestArchiveDirectory(base).toPath(), "archive-").fileName}"
+
+private suspend fun saveBackupToTree(
+    context: Context,
+    tree: Uri,
+    kind: ArchiveKind,
+    name: String,
+    generate: suspend (String) -> Unit,
+) = saveBackupToTree(context.contentResolver, tree, guestArchiveDirectory(BACKUP_STAGING_DIR), kind, name) { file ->
+    generate("$BACKUP_STAGING_DIR/${file.parentFile!!.name}/${file.name}")
 }
 
 private suspend fun restoreArchive(
