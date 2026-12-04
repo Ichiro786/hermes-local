@@ -7,10 +7,17 @@ import dev.syed.hermeslocal.engine.EnginePaths
 import dev.syed.hermeslocal.engine.EngineState
 import dev.syed.hermeslocal.engine.Phase
 import dev.syed.hermeslocal.engine.Settings
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -19,9 +26,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
 import org.robolectric.Shadows.shadowOf
 import java.io.File
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -29,6 +36,7 @@ import java.util.concurrent.TimeUnit
 /** Auto-wake against real app state: one start per burst of events, setup states, access revoked, opt-out kept. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
+@LooperMode(LooperMode.Mode.PAUSED)
 class AutoWakeTest {
     private lateinit var app: Application
     private val component get() = "${app.packageName}/${AutoWakeService::class.java.name}"
@@ -45,17 +53,64 @@ class AutoWakeTest {
     }
 
     @After fun tearDown() {
-        val starts = CompletableFuture.runAsync { runBlocking { AutoWake.awaitStartsForTest() } }
-        while (!starts.isDone) shadowOf(Looper.getMainLooper()).idle()
-        starts.join()
+        drainStarts()
         AutoWake.resetForTest()
         EngineState.set { it.copy(phase = Phase.Stopped) }
         grant(false)
     }
 
+    private fun drainStarts(timeoutMillis: Long = 10_000) = runBlocking<Unit> {
+        val starts = launch(start = CoroutineStart.UNDISPATCHED) { AutoWake.awaitStartsForTest() }
+        if (starts.isCompleted) return@runBlocking
+
+        val looper = shadowOf(Looper.getMainLooper())
+        val drained = withTimeoutOrNull(timeoutMillis) {
+            while (!starts.isCompleted) {
+                looper.idle() // Resume wake jobs on Main without advancing Robolectric's clock.
+                delay(10) // Yield to the waiter and pace polls while the real IO probe runs.
+            }
+            true
+        }
+        if (drained != true) {
+            // Failing the scope cancels the waiter; don't reset while a wake can still record.
+            throw AssertionError("AutoWake start jobs did not finish within $timeoutMillis ms while draining the main looper")
+        }
+    }
+
     private fun grant(on: Boolean) {
         AndroidSettings.Secure.putInt(app.contentResolver, AndroidSettings.Secure.ACCESSIBILITY_ENABLED, if (on) 1 else 0)
         AndroidSettings.Secure.putString(app.contentResolver, AndroidSettings.Secure.ENABLED_ACCESSIBILITY_SERVICES, if (on) "com.other/.A:$component" else "")
+    }
+
+    private fun queueWakeOnPausedMainLooper() {
+        val decision = runBlocking {
+            withContext(Dispatchers.Default) { AutoWake.onHermesForeground(app, now = 100_000_000L) }
+        }
+        assertEquals(WakePolicy.Decision.Start, decision)
+        assertEquals(null, AutoWake.last.value)
+    }
+
+    @Test fun drainReportsExhaustedDeadlineWithAWakeStillQueued() {
+        queueWakeOnPausedMainLooper()
+        val failure = assertThrows(AssertionError::class.java) { drainStarts(timeoutMillis = 0) }
+        assertTrue(failure.message.orEmpty().contains("AutoWake start jobs did not finish within 0 ms"))
+        assertEquals(null, AutoWake.last.value)
+    }
+
+    @Test fun tearDownLetsQueuedWakeWriteBeforeResetNotAfter() {
+        val prefs = app.getSharedPreferences("auto_wake", 0)
+        queueWakeOnPausedMainLooper()
+        assertFalse(prefs.contains("last_at"))
+
+        tearDown()
+        val recorded = prefs.getString("last_result", null)
+        assertTrue(recorded.orEmpty().startsWith("Hermes opened, "))
+
+        // Give any work left over by teardown a chance to run before checking the cleared state.
+        drainStarts()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(null, AutoWake.last.value)
+        assertEquals(recorded, prefs.getString("last_result", null))
     }
 
     @Test fun burstOfEventsFromManyThreadsStartsOnce() {
