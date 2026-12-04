@@ -157,7 +157,7 @@ fun SettingsScreen(status: EngineStatus, settings: SettingsSnapshot, onBack: () 
             GroupDivider()
             NavRow(Icons.AutoMirrored.Rounded.Article, "Logs", "Live output, share") { onNavigate(Screen.Logs) }
             GroupDivider()
-            NavRow(Icons.Rounded.Download, "Backup & restore", "Export and import Hermes data") { onNavigate(Screen.Backup) }
+            NavRow(Icons.Rounded.Download, "Backup & restore", "Save full or profile backups") { onNavigate(Screen.Backup) }
             GroupDivider()
             NavRow(Icons.Rounded.Code, "Terminal", "Run commands inside the engine") { onNavigate(Screen.Terminal) }
             GroupDivider()

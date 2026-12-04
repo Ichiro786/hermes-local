@@ -83,6 +83,8 @@ The app generates the archive in private app storage and opens it for reading be
 
 The app attempts to remove the temporary archive after each save attempt and reports cleanup failures. If Android force-stops or kills the process, cleanup cannot run and a temporary archive may remain in private app storage. There is no automatic sweep of old copies or interrupted staging directories.
 
+In-app restore is unavailable in this build. You can still save full and profile backups.
+
 ## Terminal and dashboard
 
 - **Terminal:** the official Hermes app, Terminal, host `127.0.0.1`, user `admin`, port `2222`, password is your dashboard password. The SSH server starts with the engine.
