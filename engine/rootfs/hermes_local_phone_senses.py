@@ -103,14 +103,14 @@ def plugin_enabled(data) -> bool:
     return "phone-senses" in enabled if isinstance(enabled, (list, tuple, set)) else False
 
 
-def helper_url_from(data) -> str:
+def helper_url_from(data) -> str | None:
     try:
         raw = data["plugins"]["entries"]["phone-senses"]["settings"].get("helper_url", DEFAULT_URL)
         return safe_url(str(raw))
     except (KeyError, TypeError, AttributeError):
         return DEFAULT_URL
-    except ValueError as exc:
-        raise RuntimeError("Saved helper URL is invalid; correct it before continuing.") from exc
+    except ValueError:
+        return None
 
 
 def read_token() -> str:
@@ -196,14 +196,17 @@ def forget_token() -> None:
     except OSError:
         return
     try:
-        lines = [line for line in old.decode("utf-8").splitlines() if not line.startswith(TOKEN_NAME + "=")]
+        lines = [line for line in old.decode("utf-8").splitlines(keepends=True) if not line.startswith(TOKEN_NAME + "=")]
     except UnicodeError as exc:
         raise RuntimeError("Hermes secret file is not valid UTF-8; no data was changed.") from exc
-    if not lines:
+    remaining = "".join(lines).encode("utf-8")
+    if remaining == old:
+        return
+    if not remaining:
         ENV.unlink(missing_ok=True)
     else:
         mode = ENV.stat().st_mode & 0o777
-        atomic_write(ENV, ("\n".join(lines) + "\n").encode("utf-8"), mode)
+        atomic_write(ENV, remaining, mode)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -251,43 +254,47 @@ def main() -> int:
     token_before = read_token()
     try:
         _, _, config, _ = load_config()
-        if not plugin_enabled(config):
-            return emit("error", configured=bool(token_before), detail="Enable Phone Senses in Hermes first.", exit_code=3)
-        helper_url = helper_url_from(config)
     except RuntimeError as exc:
         return emit("error", configured=bool(token_before), detail=str(exc), exit_code=3)
-    if action == "status":
-        return emit("unknown" if token_before else "not_paired", configured=bool(token_before), helper_url=helper_url,
-                    detail="Run Check connection to verify the saved pairing." if token_before else "No pairing code is saved.")
+    if not plugin_enabled(config):
+        return emit("error", configured=bool(token_before), detail="Enable Phone Senses in Hermes first.", exit_code=3)
+    saved_url = helper_url_from(config)
+    if action in {"status", "check"}:
+        if saved_url is None:
+            return emit("error", configured=bool(token_before),
+                        detail="Saved helper URL is invalid. Enter a new URL to re-pair.", exit_code=3)
+        if action == "status":
+            return emit("unknown" if token_before else "not_paired", configured=bool(token_before), helper_url=saved_url,
+                        detail="Run Check connection to verify the saved pairing." if token_before else "No pairing code is saved.")
+        if not token_before:
+            return emit("not_paired", configured=False, helper_url=saved_url, detail="Save a pairing code first.", exit_code=6)
+        state, detail = signed_ping(saved_url, token_before)
+        return emit(state, configured=True, helper_url=saved_url, detail=detail, exit_code=0 if state == "verified" else 7)
+    # For recovery actions this is only a safe display value, never a request destination.
+    helper_url = saved_url or DEFAULT_URL
     if action == "forget":
         try:
             forget_token()
         except (OSError, RuntimeError):
             return emit("error", configured=bool(read_token()), helper_url=helper_url, detail="Could not safely remove the saved pairing code.", exit_code=4)
         return emit("not_paired", configured=False, helper_url=helper_url, detail="Pairing code removed.")
-    if action == "configure":
-        if len(sys.argv) != 3:
-            return emit("error", configured=bool(token_before), helper_url=helper_url, detail="A helper base URL is required.", exit_code=2)
-        try:
-            url = safe_url(sys.argv[2])
-        except ValueError:
-            return emit("error", configured=bool(token_before), helper_url=helper_url, detail=INVALID_HELPER_URL, exit_code=2)
-        token = sys.stdin.readline(MAX_TOKEN_LENGTH + 2).strip()
-        if not token or len(token) > MAX_TOKEN_LENGTH or any(ord(c) < 33 or ord(c) > 126 for c in token):
-            return emit("error", configured=bool(token_before), helper_url=helper_url, detail="Pairing code is malformed; previous settings were kept.", exit_code=2)
-        state, detail = signed_ping(url, token)
-        if state != "verified":
-            return emit(state, configured=bool(token_before), helper_url=helper_url, detail=detail, exit_code=5)
-        try:
-            persist_pairing(url, token)
-        except Exception:
-            return emit("error", configured=bool(token_before), helper_url=helper_url, detail="Verified, but saving failed; previous pairing was restored.", exit_code=8)
-        return emit("verified", configured=True, helper_url=url, detail=detail)
-    token = read_token()
-    if not token:
-        return emit("not_paired", configured=False, helper_url=helper_url, detail="Save a pairing code first.", exit_code=6)
-    state, detail = signed_ping(helper_url, token)
-    return emit(state, configured=True, helper_url=helper_url, detail=detail, exit_code=0 if state == "verified" else 7)
+    if len(sys.argv) != 3:
+        return emit("error", configured=bool(token_before), helper_url=helper_url, detail="A helper base URL is required.", exit_code=2)
+    try:
+        url = safe_url(sys.argv[2])
+    except ValueError:
+        return emit("error", configured=bool(token_before), helper_url=helper_url, detail=INVALID_HELPER_URL, exit_code=2)
+    token = sys.stdin.readline(MAX_TOKEN_LENGTH + 2).strip()
+    if not token or len(token) > MAX_TOKEN_LENGTH or any(ord(c) < 33 or ord(c) > 126 for c in token):
+        return emit("error", configured=bool(token_before), helper_url=helper_url, detail="Pairing code is malformed; previous settings were kept.", exit_code=2)
+    state, detail = signed_ping(url, token)
+    if state != "verified":
+        return emit(state, configured=bool(token_before), helper_url=helper_url, detail=detail, exit_code=5)
+    try:
+        persist_pairing(url, token)
+    except Exception:
+        return emit("error", configured=bool(token_before), helper_url=helper_url, detail="Verified, but saving failed; previous pairing was restored.", exit_code=8)
+    return emit("verified", configured=True, helper_url=url, detail=detail)
 
 
 if __name__ == "__main__":
