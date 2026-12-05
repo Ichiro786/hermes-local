@@ -93,7 +93,7 @@ fun SettingsScreen(status: EngineStatus, settings: SettingsSnapshot, onBack: () 
                 GroupDivider()
                 val key = AppController.apiKey()
                 NavRow(Icons.Rounded.VpnKey, "Copy API key", if (key != null) "${key.take(6)}…" else "Created on the next start", enabled = key != null, chevron = false) {
-                    key?.let { AppController.copy("Hermes API key", it) }
+                    key?.let { copySensitiveText(ctx, "Hermes API key", it) }
                 }
             }
         }
