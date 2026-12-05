@@ -157,6 +157,10 @@ fun SettingsScreen(status: EngineStatus, settings: SettingsSnapshot, onBack: () 
             GroupDivider()
             NavRow(Icons.AutoMirrored.Rounded.Article, "Logs", "Live output, share") { onNavigate(Screen.Logs) }
             GroupDivider()
+            NavRow(Icons.Rounded.Download, "Backup & restore", "Save full or profile backups") { onNavigate(Screen.Backup) }
+            GroupDivider()
+            NavRow(Icons.Rounded.Code, "Terminal", "Run commands inside the engine") { onNavigate(Screen.Terminal) }
+            GroupDivider()
             NavRow(Icons.Rounded.Download, "Update engine", "Download an engine release (keeps your data)", enabled = !busy) { dialog = "update" }
             GroupDivider()
             NavRow(Icons.Rounded.FileOpen, "Install from file", "Offline: a rootfs-*.tar.zst you downloaded (keeps your data)", enabled = !busy) {

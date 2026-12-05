@@ -28,14 +28,36 @@ LOGCAT=$!
 UI=$(dirname "$0")/ui.py
 P="$OUT/providers"; mkdir -p "$P"
 ci_log() { adb logcat -d -s HermesLocalCI:I 2>/dev/null; }
-# guest '<bash>' [timeout s]: runs a command inside the engine via the CI hook, prints its output.
+# guest '<bash>' [timeout s]: prints guest output and returns the guest shell's exit status.
 # The script travels base64-encoded inside the intent extra (no host-side write into the app's files).
 guest() {
-  local id="g$RANDOM$RANDOM" t=${2:-300} b
-  b=$(printf '%s\n' "$1" | base64 -w0)
-  adb shell "am start -n $PKG/.MainActivity -e ci_guest 'echo GUEST_BEGIN_$id; echo $b | base64 -d >/tmp/$id.sh; bash /tmp/$id.sh 2>&1; echo GUEST_END_$id'" >/dev/null
-  for _ in $(seq 1 "$t"); do ci_log | grep -q "GUEST_END_$id" && break; sleep 1; done
-  ci_log | sed -n "/GUEST_BEGIN_$id/,/GUEST_END_$id/p" | sed 's/^.*guest: //' | grep -v "GUEST_"
+  local id="g$RANDOM$RANDOM" t=${2:-300} b frame last rc i
+  b=$(printf '%s\n' "$1" | base64 -w0) || return 125
+  # am start acknowledges dispatch, not the command result. Frame the status
+  # with the same request ID as the output; guest-exit in logcat has no ID.
+  adb shell "am start -n $PKG/.MainActivity -e ci_guest 'echo GUEST_BEGIN_$id; echo $b | base64 -d >/tmp/$id.sh && bash /tmp/$id.sh 2>&1; rc=\$?; rm -f /tmp/$id.sh; echo; echo GUEST_END_$id \$rc; exit \$rc'" >/dev/null || return 125
+  for ((i=0; i<t; i++)); do
+    frame=$(ci_log | awk -v begin="GUEST_BEGIN_$id" -v end="GUEST_END_$id " '
+      (p = index($0, ": guest: ")) {
+        line = substr($0, p + 9)
+        if (line == begin) { active = 1; next }
+        if (active && !done) { print line; if (index(line, end) == 1) done = 1 }
+      }') || frame=
+    last=${frame##*$'\n'}
+    if [[ "$last" == "GUEST_END_$id "* ]]; then
+      rc=${last#* }
+      if [[ "$rc" =~ ^(0|[1-9][0-9]{0,2})$ ]] && [ "$rc" -le 255 ]; then
+        [ "$frame" = "$last" ] || printf '%s\n' "${frame%$'\n'*}"
+        return "$rc"
+      fi
+      echo "guest $id: invalid completion status" >&2
+      return 125
+    fi
+    sleep 1
+  done
+  [ -z "$frame" ] || printf '%s\n' "$frame"
+  echo "guest $id: no complete output frame within ${t}s" >&2
+  return 125
 }
 check() { # check <name> <1|0>  (no pipeline around the if: prov_ok/all_ok must change in this shell)
   local l; if [ "$2" = 1 ]; then l="CHECK ok   $1"; else l="CHECK FAIL $1"; prov_ok=0; all_ok=0; fi; echo "$l" | tee -a "$OUT/checks.txt"; }
@@ -379,45 +401,79 @@ port_closed; sleep 8; snap 05-stopped
 kill -INT $REC 2>/dev/null; sleep 3; adb pull /sdcard/lever-off.mp4 "$S/lever-off.mp4" >/dev/null 2>&1 || true
 appsh "grep -E 'TERM|exited code|--- ' files/engine/logs/engine.log | tail -n 4" | tee -a "$OUT/checks.txt"
 base_kb=$(kb); base_deps_kb=$(( $(kb files/r/root/.hermes/installs) + $(kb files/r/.l2s) ))
-guest 'timeout 900 hermes plugins install langfuse --enable --yes-deps </dev/null 2>&1 | grep -v "^ *$" | tail -n 6; ls /root/.hermes/installs/*/environments | wc -l' 960 | tee "$OUT/plugin-install.txt"
-plug_kb=$(kb); envs_after=$(tail -n1 "$OUT/plugin-install.txt" | tr -dc 0-9)
-note "data: baseline $((base_kb / 1024)) MiB, after langfuse install $((plug_kb / 1024)) MiB, dependency generations $envs_after"
-screen storage 10; snap 35-storage-before-cleanup
-for _ in $(seq 1 60); do r=$(find_node '^Clean up$') && grep -q ' true ' <<<"$r" && break; sleep 3; done
-echo "clean up button: $r"; tap_node '^Clean up$'
-freed=0; for _ in $(seq 1 90); do find_node '^Freed ' >/dev/null && { freed=1; break; }; sleep 2; done
-sleep 6; snap 36-storage-after-cleanup
-clean_kb=$(kb)
-note "data after Clean up: $((clean_kb / 1024)) MiB (freed $(( (plug_kb - clean_kb) / 1024 )) MiB)"
-envs=$(appsh "ls files/r/root/.hermes/installs/*/environments | wc -l" | tr -dc 0-9)
-check "Clean up ran (Freed … shown) and left one dependency generation" "$([ $freed = 1 ] && [ "$envs" = 1 ] && echo 1 || echo 0)"
-# Where the residue lives (run 10: +268 MiB, the Storage screen's "Hermes engine" grew 440 MB with the install):
-# proot's link2symlink store (uv hard-links wheels from its cache), /tmp, and the env's own size.
-appsh "du -sk files/r/.l2s files/r/tmp files/r/root/.cache files/r/root/.hermes/installs files/r/root/.hermes/cache 2>/dev/null; \
-  echo l2s_entries \$(ls -A files/r/.l2s 2>/dev/null | wc -l); for e in files/r/root/.hermes/installs/*/environments/*; do \
-  echo env \$e symlinks \$(find \$e -type l | wc -l) files \$(find \$e -type f | wc -l); done" | tee "$OUT/cleanup-residue.txt"
-sed 's/^/NOTE residue: /' "$OUT/cleanup-residue.txt" | tr -d '\r' >>"$OUT/checks.txt"
-# The generation Hermes builds on the phone for a plugin is not slimmed like the shipped one (test6 known issue,
-# ~+270 MiB); everything else must be back at the baseline, and no link-store file may be left that nothing uses.
-deps_kb=$(( $(kb files/r/root/.hermes/installs) + $(kb files/r/.l2s) ))
-note "after Clean up: data $(( (clean_kb - base_kb) / 1024 )) MiB above the baseline, of which the new dependency generation $(( (deps_kb - base_deps_kb) / 1024 )) MiB"
-check "after Clean up everything but the new dependency generation is back within 64 MiB of the baseline" \
-  "$([ "$clean_kb" -gt 0 ] && [ $((clean_kb - base_kb - (deps_kb - base_deps_kb))) -lt 65536 ] && echo 1 || echo 0)"
-adb logcat -d -s HermesLocal:I | grep "clean up: l2s" | tail -n1 | sed 's/^/NOTE /' | tee -a "$OUT/checks.txt"
-# Unreferenced intermediates (proot: link -> <l2s>/.l2s.<name>NNNN -> <l2s>/.l2s.<name>NNNN.<count>), by name.
-appsh "find files/r -path files/r/.l2s -prune -o -type l -exec ls -l {} + | sed 's/.* -> //' | grep -o '[.]l2s[.][^/]*\$'" \
-  | tr -d '\r' | LC_ALL=C sort -u >"$OUT/l2s-refs.txt"
-appsh "cd files/r/.l2s 2>/dev/null && for n in .l2s.*; do [ -L \"\$n\" ] && echo \"\$n\"; done | grep -E '[0-9]{4}\$'" \
-  | tr -d '\r' | LC_ALL=C sort -u >"$OUT/l2s-intermediates.txt"
-orph=$(LC_ALL=C comm -23 "$OUT/l2s-intermediates.txt" "$OUT/l2s-refs.txt" | wc -l)
-note "l2s store after Clean up: $(wc -l <"$OUT/l2s-intermediates.txt") chain(s), $orph not referenced"
-check "after Clean up no orphaned proot link-store chains are left" "$([ "$orph" = 0 ] && [ -s "$OUT/l2s-refs.txt" ] && echo 1 || echo 0)"
-guest 'COLUMNS=200 hermes plugins list </dev/null 2>&1 | grep -E "^│ langfuse"; /opt/hermes-local/bin/hermes-py -c "import hermes_bootstrap, langfuse; print(\"LANGFUSE_IMPORT_OK\")"' 300 | tee "$OUT/plugin-after-cleanup.txt"
-check "langfuse still enabled + importable after Clean up" "$(grep -q 'LANGFUSE_IMPORT_OK' "$OUT/plugin-after-cleanup.txt" && grep -qE 'langfuse +│ enabled' "$OUT/plugin-after-cleanup.txt" && echo 1 || echo 0)"
-adb shell am start -n $PKG/.MainActivity --ez ci_toggle true
-port_open 150 && login_check "$OUT/dashboard-after-cleanup.txt" >/dev/null; r=$?
-check "Hermes starts after Clean up" "$([ $r = 0 ] && echo 1 || echo 0)"
-adb shell am start -n $PKG/.MainActivity --ez ci_toggle false; port_closed
+guest "$(cat <<'G'
+set -o pipefail
+bounded() {
+  LC_ALL=C awk -v keep="${1:-}" '
+    NF { line=substr($0, 1, 400); print line; if (keep != "" && $0 ~ keep) selected=line }
+    END { if (selected != "") print selected }
+  ' | tail -n 40
+}
+echo 'LANGFUSE_STEP install'
+timeout 900 hermes plugins install langfuse --enable --yes-deps </dev/null 2>&1 | bounded || exit "$?"
+echo 'LANGFUSE_STEP enabled'
+enabled='^│ langfuse +│ enabled([[:space:]]|$)'
+listing=$(timeout 25 env COLUMNS=200 hermes plugins list </dev/null 2>&1 | bounded "$enabled")
+rc=$?
+printf '%s\n' "$listing"
+[ "$rc" = 0 ] || exit "$rc"
+grep -qE "$enabled" <<<"$listing" || exit 1
+echo 'LANGFUSE_STEP import'
+timeout 25 hermes-py -c 'import hermes_bootstrap, langfuse' </dev/null 2>&1 | bounded || exit "$?"
+echo 'LANGFUSE_STEP generations'
+shopt -s nullglob
+envs=("${HERMES_HOME:-$HOME/.hermes}"/installs/*/environments/*/)
+echo "LANGFUSE_GENERATIONS ${#envs[@]}"
+(( ${#envs[@]} >= 2 ))
+G
+)" 975 2>&1 | tee "$OUT/plugin-install.txt"
+plugin_status=("${PIPESTATUS[@]}")
+envs_after=$(awk '/^LANGFUSE_GENERATIONS [0-9]+$/ { print $2 }' "$OUT/plugin-install.txt")
+if [ "${plugin_status[0]}" = 0 ] && [ "${plugin_status[1]}" = 0 ] && [[ "$envs_after" =~ ^[0-9]+$ ]]; then
+  check "langfuse install and verification prerequisite for Clean up" 1
+  plug_kb=$(kb)
+  note "data: baseline $((base_kb / 1024)) MiB, after langfuse install $((plug_kb / 1024)) MiB, dependency generations $envs_after"
+  screen storage 10; snap 35-storage-before-cleanup
+  for _ in $(seq 1 60); do r=$(find_node '^Clean up$') && grep -q ' true ' <<<"$r" && break; sleep 3; done
+  echo "clean up button: $r"; tap_node '^Clean up$'
+  freed=0; for _ in $(seq 1 90); do find_node '^Freed ' >/dev/null && { freed=1; break; }; sleep 2; done
+  sleep 6; snap 36-storage-after-cleanup
+  clean_kb=$(kb)
+  note "data after Clean up: $((clean_kb / 1024)) MiB (freed $(( (plug_kb - clean_kb) / 1024 )) MiB)"
+  envs=$(appsh "ls files/r/root/.hermes/installs/*/environments | wc -l" | tr -dc 0-9)
+  check "Clean up ran (Freed … shown) and left one dependency generation" "$([ $freed = 1 ] && [ "$envs" = 1 ] && echo 1 || echo 0)"
+  # Where the residue lives (run 10: +268 MiB, the Storage screen's "Hermes engine" grew 440 MB with the install):
+  # proot's link2symlink store (uv hard-links wheels from its cache), /tmp, and the env's own size.
+  appsh "du -sk files/r/.l2s files/r/tmp files/r/root/.cache files/r/root/.hermes/installs files/r/root/.hermes/cache 2>/dev/null; \
+    echo l2s_entries \$(ls -A files/r/.l2s 2>/dev/null | wc -l); for e in files/r/root/.hermes/installs/*/environments/*; do \
+    echo env \$e symlinks \$(find \$e -type l | wc -l) files \$(find \$e -type f | wc -l); done" | tee "$OUT/cleanup-residue.txt"
+  sed 's/^/NOTE residue: /' "$OUT/cleanup-residue.txt" | tr -d '\r' >>"$OUT/checks.txt"
+  # The generation Hermes builds on the phone for a plugin is not slimmed like the shipped one (test6 known issue,
+  # ~+270 MiB); everything else must be back at the baseline, and no link-store file may be left that nothing uses.
+  deps_kb=$(( $(kb files/r/root/.hermes/installs) + $(kb files/r/.l2s) ))
+  note "after Clean up: data $(( (clean_kb - base_kb) / 1024 )) MiB above the baseline, of which the new dependency generation $(( (deps_kb - base_deps_kb) / 1024 )) MiB"
+  check "after Clean up everything but the new dependency generation is back within 64 MiB of the baseline" \
+    "$([ "$clean_kb" -gt 0 ] && [ $((clean_kb - base_kb - (deps_kb - base_deps_kb))) -lt 65536 ] && echo 1 || echo 0)"
+  adb logcat -d -s HermesLocal:I | grep "clean up: l2s" | tail -n1 | sed 's/^/NOTE /' | tee -a "$OUT/checks.txt"
+  # Unreferenced intermediates (proot: link -> <l2s>/.l2s.<name>NNNN -> <l2s>/.l2s.<name>NNNN.<count>), by name.
+  appsh "find files/r -path files/r/.l2s -prune -o -type l -exec ls -l {} + | sed 's/.* -> //' | grep -o '[.]l2s[.][^/]*\$'" \
+    | tr -d '\r' | LC_ALL=C sort -u >"$OUT/l2s-refs.txt"
+  appsh "cd files/r/.l2s 2>/dev/null && for n in .l2s.*; do [ -L \"\$n\" ] && echo \"\$n\"; done | grep -E '[0-9]{4}\$'" \
+    | tr -d '\r' | LC_ALL=C sort -u >"$OUT/l2s-intermediates.txt"
+  orph=$(LC_ALL=C comm -23 "$OUT/l2s-intermediates.txt" "$OUT/l2s-refs.txt" | wc -l)
+  note "l2s store after Clean up: $(wc -l <"$OUT/l2s-intermediates.txt") chain(s), $orph not referenced"
+  check "after Clean up no orphaned proot link-store chains are left" "$([ "$orph" = 0 ] && [ -s "$OUT/l2s-refs.txt" ] && echo 1 || echo 0)"
+  guest 'COLUMNS=200 hermes plugins list </dev/null 2>&1 | grep -E "^│ langfuse"; /opt/hermes-local/bin/hermes-py -c "import hermes_bootstrap, langfuse; print(\"LANGFUSE_IMPORT_OK\")"' 300 | tee "$OUT/plugin-after-cleanup.txt"
+  check "langfuse still enabled + importable after Clean up" "$(grep -q 'LANGFUSE_IMPORT_OK' "$OUT/plugin-after-cleanup.txt" && grep -qE 'langfuse +│ enabled' "$OUT/plugin-after-cleanup.txt" && echo 1 || echo 0)"
+  adb shell am start -n $PKG/.MainActivity --ez ci_toggle true
+  port_open 150 && login_check "$OUT/dashboard-after-cleanup.txt" >/dev/null; r=$?
+  check "Hermes starts after Clean up" "$([ $r = 0 ] && echo 1 || echo 0)"
+  adb shell am start -n $PKG/.MainActivity --ez ci_toggle false; port_closed
+else
+  plugin_step=$(awk '/^LANGFUSE_STEP (install|enabled|import|generations)$/ { step=$2 } END { print step }' "$OUT/plugin-install.txt")
+  check "langfuse prerequisite for Clean up (${plugin_step:-guest}, exit ${plugin_status[0]}, tee exit ${plugin_status[1]}; see plugin-install.txt)" 0
+  note "Storage > Clean up skipped because the langfuse prerequisite failed"
+fi
 
 echo "== auto-wake with official Hermes (a stub app under the official package name; it only shows a window)"
 # Manifest-only APK: package ai.nousresearch.hermes.mobile, launcher activity = the framework's android.app.Activity.

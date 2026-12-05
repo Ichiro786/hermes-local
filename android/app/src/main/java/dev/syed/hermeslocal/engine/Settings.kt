@@ -22,6 +22,7 @@ data class SettingsSnapshot(
     val engineUrl: String = "",
     /** Auto-wake with official Hermes (opt-in; also needs Android's accessibility access for AutoWakeService). */
     val autoWake: Boolean = false,
+    val terminalWarningShown: Boolean = false,
 )
 
 /** App settings (SharedPreferences) exposed as a StateFlow so the UI and the service share one source. */
@@ -50,6 +51,7 @@ class Settings private constructor(context: Context) {
         passwordSet = prefs.getBoolean("password_set", false),
         engineUrl = prefs.getString("engine_url", "") ?: "",
         autoWake = prefs.getBoolean("auto_wake", false),
+        terminalWarningShown = prefs.getBoolean("terminal_warning_shown", false),
     )
 
     fun update(block: SettingsSnapshot.() -> SettingsSnapshot) {
@@ -68,6 +70,7 @@ class Settings private constructor(context: Context) {
             .putBoolean("password_set", s.passwordSet)
             .putString("engine_url", s.engineUrl)
             .putBoolean("auto_wake", s.autoWake)
+            .putBoolean("terminal_warning_shown", s.terminalWarningShown)
             .apply()
         _state.value = read()
     }

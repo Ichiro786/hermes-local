@@ -18,6 +18,7 @@ import dev.syed.hermeslocal.engine.EngineState
 import dev.syed.hermeslocal.engine.Phase
 import dev.syed.hermeslocal.engine.Settings
 import dev.syed.hermeslocal.engine.Storage
+import dev.syed.hermeslocal.ui.BackupExport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,6 +35,7 @@ import java.net.NetworkInterface
 object AppController {
     private lateinit var app: Context
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val backupExport by lazy { BackupExport(app, scope) }
     val settings get() = Settings.get(app)
     val paths get() = EnginePaths(app)
     val installer get() = EngineInstaller(app)
